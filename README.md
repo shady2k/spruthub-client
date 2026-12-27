@@ -47,6 +47,26 @@ console.log(version); // { isSuccess: true, code: 0, message: "Success", data: {
 await client.close();
 ```
 
+### Local WebSocket Token
+
+```javascript
+const { Sprut } = require('spruthub-client');
+
+const client = new Sprut({
+  wsUrl: 'ws://spruthub.local/spruthub',
+  token: process.env.SPRUTHUB_TOKEN,
+  origin: 'http://spruthub.local'
+});
+
+try {
+  await client.connected();
+  const version = await client.version();
+  // Use version.data when version.isSuccess is true.
+} finally {
+  await client.close();
+}
+```
+
 ### Schema System for API Discovery
 
 The library includes a powerful schema system for API discovery, validation, and integration.
@@ -84,11 +104,12 @@ console.log(restMethods);
 
 #### Constructor Options
 
-- `wsUrl`: WebSocket URL of Sprut.hub server
-- `sprutEmail`: Authentication email
-- `sprutPassword`: Authentication password  
-- `serial`: Device serial number
-- `logger`: Logger instance (pino-compatible)
+- `wsUrl`: WebSocket URL of the Sprut.hub server. The client offers the `json-rpc` subprotocol.
+- `token`: Local WebSocket token. When supplied, the client uses it on every connection and returns authentication errors from the hub.
+- `sprutEmail` and `sprutPassword`: Credentials for connections without a token.
+- `serial`: Hub serial number. Required with email/password. In token mode, the client can discover the first hub's serial via `hub.list`.
+- `origin`: Optional value for the WebSocket `Origin` request header.
+- `logger`: Optional pino-compatible logger. The default is silent. For stdio consumers, direct any supplied logger to stderr.
 
 #### Methods
 

@@ -61,23 +61,10 @@ class HubManager {
   }
 
   async version() {
-    await this.ensureConnectionAndAuth();
-
     try {
-      const hubResult = await this.call({
-        hub: {
-          list: {}
-        }
-      });
-
-      const response = Helpers.handleApiResponse(
-        hubResult,
-        ["hub", "list", "hubs"],
-        this.log,
-        "Hub list retrieved successfully"
-      );
-
-      if (response.isSuccess && response.data && response.data.length > 0) {
+      const response = await this.listHubs();
+      if (!response.isSuccess) return response;
+      if (response.data && response.data.length > 0) {
         const hub = response.data[0];
         const versionData = {
           version: hub.version?.current?.version || hub.version?.version,
