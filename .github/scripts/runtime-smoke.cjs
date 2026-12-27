@@ -12,7 +12,8 @@ const until = async predicate => {
 (async () => {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await new Promise(resolve => server.once('listening', resolve));
-  const sockets = []; const records = []; let client; let watcher;
+  const sockets = []; const records = []; let client; let watcher; let tokenClient;
+  const localRequests = [];
   const hubLog = { time: 1720000000123, level: 'INFO', path: 'mock', message: 'identical event' };
   server.on('connection', socket => {
     sockets.push(socket); let answers = 0;
@@ -20,6 +21,10 @@ const until = async predicate => {
       const request = JSON.parse(bytes); const p = request.params; let result;
       if (p.account && p.account.auth) result = { account: { auth: { status: 'ACCOUNT_RESPONSE_SUCCESS', question: { type: 'QUESTION_TYPE_EMAIL' } } } };
       if (p.account && p.account.answer) result = { account: { answer: ++answers === 1 ? { question: { type: 'QUESTION_TYPE_PASSWORD' } } : { status: 'ACCOUNT_RESPONSE_SUCCESS', token: 'MOCK_TOKEN' } } };
+      if (p.hub && p.hub.list) {
+        localRequests.push({ serial: request.serial, token: request.token, protocol: socket.protocol });
+        result = { hub: { list: { hubs: [{ serial: 'LOCAL_HUB' }] } } };
+      }
       if (p.log && p.log.subscribe) result = { log: { subscribe: { uuid: `mock-${sockets.length}` } } };
       if (p.log && p.log.list) result = { log: { list: { log: [hubLog, hubLog] } } };
       if (p.log && p.log.unsubscribe) result = { log: { unsubscribe: {} } };
@@ -39,7 +44,18 @@ const until = async predicate => {
     await watcher.stop(); await watcher.done;
     assert(!client.wsManager.isOpen()); assert.strictEqual(client.getActiveLogSubscriptions().length, 0);
     assert(!JSON.stringify(records).includes('MOCK_TOKEN'));
+
+    tokenClient = new Sprut({ wsUrl: `ws://127.0.0.1:${server.address().port}`, token: 'LOCAL_FIXTURE' });
+    await tokenClient.connected();
+    const version = await tokenClient.version();
+    assert.strictEqual(version.data.serial, 'LOCAL_HUB');
+    await tokenClient.listHubs();
+    assert.deepStrictEqual(localRequests, [
+      { serial: undefined, token: 'LOCAL_FIXTURE', protocol: 'json-rpc' },
+      { serial: 'LOCAL_HUB', token: 'LOCAL_FIXTURE', protocol: 'json-rpc' }
+    ]);
   } finally {
+    if (tokenClient) await tokenClient.close();
     if (watcher) await watcher.stop(); else if (client) await client.close();
     for (const socket of sockets) socket.terminate();
     await new Promise(resolve => server.close(resolve));

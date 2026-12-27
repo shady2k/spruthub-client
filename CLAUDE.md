@@ -38,7 +38,7 @@ All functionality is split into specialized managers:
 
 **Queue System (`src/queue.js`)**
 - Maps JSON-RPC request IDs to callback functions
-- Handles automatic timeout cleanup (30s default)
+- Handles automatic timeout cleanup (5s default)
 - Enables async/await pattern over WebSocket transport
 
 ### Schema System Architecture
@@ -119,7 +119,7 @@ Example: `characteristic.update` uses:
 - Coverage reports generated in `coverage/` directory
 - **Recent Updates**: Tests updated to validate new standardized response format across all methods  
 - **Enhanced Methods Testing**: Comprehensive test suite for `accessory.search` with 14 test cases covering all filtering scenarios
-- **Current Test Coverage**: 80 passing tests across 8 test suites with 77% code coverage
+- **Coverage**: Run `npm run test:coverage` for current results
 
 ### Recent Code Quality Improvements (2024)
 

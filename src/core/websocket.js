@@ -3,6 +3,7 @@ const WebSocket = require("ws");
 class WebSocketManager {
   constructor(wsUrl, logger, options = {}) {
     this.wsUrl = wsUrl;
+    this.origin = options.origin;
     this.retryAttempt = 0;
     this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 30000;
     this.heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? 10000;
@@ -27,7 +28,7 @@ class WebSocketManager {
 
   connect() {
     if (this.isTerminated) return;
-    this.wsClient = new WebSocket(this.wsUrl, { handshakeTimeout: 10000 });
+    this.wsClient = new WebSocket(this.wsUrl, "json-rpc", { handshakeTimeout: 10000, origin: this.origin });
     this.setupEventHandlers();
   }
 
@@ -149,7 +150,8 @@ class WebSocketManager {
       this.isTerminated = true;
       this.clearHeartbeat();
       clearTimeout(this.reconnectTimeout);
-      if (this.wsClient) {
+      this.reconnectTimeout = null;
+      if (this.wsClient && this.wsClient.readyState !== WebSocket.CLOSED) {
         // Add a timeout to prevent hanging
         const timeout = setTimeout(() => {
           this.log.info("WebSocket close timeout, forcing termination");
@@ -176,6 +178,7 @@ class WebSocketManager {
           resolve();
         }
       } else {
+        this.cleanup();
         resolve();
       }
     });
@@ -204,12 +207,13 @@ class WebSocketManager {
   forceCleanup() {
     this.clearHeartbeat();
     if (this.wsClient) {
-      this.wsClient.removeAllListeners();
-      try {
-        this.wsClient.terminate();
-      } catch (error) {
-        // Ignore termination errors
-      }
+      const socket = this.wsClient;
+      socket.removeAllListeners();
+      // Aborting a handshake can emit an asynchronous error before close.
+      const ignoreError = () => {};
+      socket.on("error", ignoreError);
+      socket.once("close", () => socket.off("error", ignoreError));
+      socket.terminate();
       this.wsClient = null;
     }
     if (this.reconnectTimeout) {

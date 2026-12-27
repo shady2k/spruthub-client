@@ -11,6 +11,9 @@ const SchemaManager = require('../schemas');
 const enhancedMethods = require('../enhanced');
 const ParameterValidator = require('../utils/parameterValidator');
 
+const noop = () => {};
+const silentLogger = Object.freeze({ debug: noop, info: noop, warn: noop, error: noop });
+
 class Sprut extends EventEmitter {
   constructor(opts) {
     super();
@@ -20,7 +23,9 @@ class Sprut extends EventEmitter {
       sprutEmail, 
       sprutPassword, 
       serial, 
-      logger,
+      token,
+      origin,
+      logger = silentLogger,
       // Validation options
       enableParameterValidation = true,
       strictValidation = false,
@@ -29,7 +34,11 @@ class Sprut extends EventEmitter {
     } = opts;
     
     this.log = logger;
-    this.serial = serial;
+    if (token !== undefined && (typeof token !== 'string' || !token.trim())) {
+      throw new TypeError("token must be a non-empty string");
+    }
+    this.usesStaticToken = token !== undefined;
+    this.serial = this.usesStaticToken ? serial || undefined : serial;
     this.idCounter = 1;
     this.queue = new Queue();
     this.enhancedMethods = enhancedMethods;
@@ -42,14 +51,15 @@ class Sprut extends EventEmitter {
     // Initialize parameter validator
     this.parameterValidator = new ParameterValidator(logger);
 
-    if (!wsUrl || !sprutEmail || !sprutPassword || !serial) {
+    if (!wsUrl && this.usesStaticToken) throw new Error("wsUrl must be set");
+    if (!this.usesStaticToken && (!wsUrl || !sprutEmail || !sprutPassword || !serial)) {
       throw new Error(
         "wsUrl, sprutEmail, sprutPassword, serial must be set as env variables"
       );
     }
 
     // Initialize WebSocket manager
-    this.wsManager = new WebSocketManager(wsUrl, logger, opts.reconnect);
+    this.wsManager = new WebSocketManager(wsUrl, logger, { ...opts.reconnect, origin });
     this.wsManager.setEventHandlers({
       onOpen: () => this.handleConnection(),
       onMessage: (data) => this.onMessage(data),
@@ -59,6 +69,8 @@ class Sprut extends EventEmitter {
 
     // Initialize Auth manager
     this.authManager = new AuthManager(sprutEmail, sprutPassword, logger, (json) => this.call(json));
+
+    if (this.usesStaticToken) this.authManager.setToken(token);
 
     // Initialize entity managers
     this.deviceManager = new DeviceManager(
@@ -140,7 +152,7 @@ class Sprut extends EventEmitter {
 
   handleDisconnection() {
     this.log.info("WebSocket connection closed");
-    this.authManager.clearToken();
+    if (!this.usesStaticToken) this.authManager.clearToken();
     this.queue.failAll();
     this.emit("disconnected");
     
@@ -182,6 +194,39 @@ class Sprut extends EventEmitter {
   }
 
   async call(json, timeout = null, retryAuth = true) {
+    if (this.closing) throw new Error("Client closed");
+    if (this.usesStaticToken && !this.serial) {
+      const discovery = await this.discoverSerial(timeout);
+      if (discovery.error) return discovery;
+      if (json.hub?.list && Object.keys(json.hub.list).length === 0 &&
+          Object.keys(json.hub).length === 1 && Object.keys(json).length === 1) {
+        return discovery;
+      }
+      if (this.closing) throw new Error("Client closed");
+      if (!this.serial) throw new Error("hub.list returned no hub serial");
+    }
+    return this.sendRequest(json, timeout, retryAuth);
+  }
+
+  async discoverSerial(timeout) {
+    if (!this.serialDiscovery) {
+      this.serialDiscovery = this.sendRequest({ hub: { list: {} } }, timeout, false);
+    }
+    const discovery = this.serialDiscovery;
+    try {
+      const response = await discovery;
+      const hubs = response.result?.hub?.list?.hubs;
+      const serial = Array.isArray(hubs) ? hubs[0]?.serial : undefined;
+      if (!this.closing && !response.error && typeof serial === 'string' && serial.trim()) {
+        this.serial = serial;
+      }
+      return response;
+    } finally {
+      if (this.serialDiscovery === discovery) this.serialDiscovery = null;
+    }
+  }
+
+  sendRequest(json, timeout, retryAuth) {
     return new Promise((resolve, reject) => {
       const id = this.generateNextId();
       const payload = {
@@ -197,7 +242,7 @@ class Sprut extends EventEmitter {
 
       if (this.wsManager.isOpen()) {
         this.queue.add(id, (response) => {
-          if (response.error && response.error.code === -666003 && retryAuth && !json.account) {
+          if (response.error && response.error.code === -666003 && retryAuth && !this.usesStaticToken && !json.account) {
             // Token is not valid, attempt one retry with a fresh token.
             this.retryCallWithFreshToken(json, resolve, reject);
           } else {
@@ -251,7 +296,7 @@ class Sprut extends EventEmitter {
         const subscriptions = this.logManager.getActiveSubscriptions();
         await Promise.all(subscriptions.map(({ uuid }) =>
           // Shutdown must never initiate a new authentication flow.
-          this.call({ log: { unsubscribe: { uuid } } }, this.defaultTimeout, false).catch(() => {})));
+          this.sendRequest({ log: { unsubscribe: { uuid } } }, this.defaultTimeout, false).catch(() => {})));
       }
     } finally {
       try {
